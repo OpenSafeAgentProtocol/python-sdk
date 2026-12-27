@@ -1,6 +1,6 @@
 # Support Agent Protocol — Python SDK & Sidecar (`osap-sdk`)
 
-Zero-dependency Apache-2.0 Python SDK and drop-in sidecar shim for making any Support or SRE AI agent **OSAP v1.1 Level 2 compliant** in minutes.
+Zero-dependency Apache-2.0 Python SDK and drop-in sidecar shim for making any Support or SRE AI agent **OSAP v1.2 Level 2 compliant** in minutes.
 
 ## Two Ways to Comply
 
@@ -30,7 +30,7 @@ Zero-dependency Apache-2.0 Python SDK and drop-in sidecar shim for making any Su
    )
    ```
 
-   `OSAPClient` supports the agent-side wire operations `acquire_lease`, `release_lease`, `submit_finding`, `propose_action`, `permit_status`, `wait_for_permit`, `report_done`, `handoff_capsule`, and `get_trust_receipt`.
+   `OSAPClient` supports the agent-side wire operations `acquire_lease`, `release_lease`, `submit_finding`, `propose_action`, `permit_status`, `wait_for_permit`, `report_done`, `report_usage`, `handoff_capsule`, and `get_trust_receipt`.
 
 ## Make One Approved Change Yourself (v1.1)
 
@@ -44,6 +44,19 @@ try:
 finally:
     client.report_done(asked["permit_id"], "Restarted it.")   # the access closes at once
 ```
+
+## Say How Much Your Agent Used (v1.2)
+
+Optional. It lets a company follow all its agents and set a limit. Send numbers only, never prompts or answers.
+
+```python
+client.report_usage([
+    {"id": "call-7f3a", "at": "2026-01-31T09:30:00Z", "model": "example-model", "tokens_in": 5200, "tokens_out": 900, "tokens_cached": 4000},
+    {"id": "job-1042", "at": "2026-01-31T09:41:00Z", "work_seconds": 640, "investigations": 1},
+])   # {"accepted": 2, "already_known": 0}
+```
+
+Give each record an ID of your own. After an error or a timeout, send the same records again: each ID counts once. If your agent runs in the customer's cloud, OpenTelemetry is the better way, because the customer can check those numbers. See [OSAP v1.2](https://github.com/supportagentprotocol/specification/blob/main/spec/OSAP-v1.2.md).
 
 ## Run the Drop-In Sidecar
 
