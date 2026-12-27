@@ -192,5 +192,77 @@ class TestOsapSdk(unittest.TestCase):
             srv.server_close()
 
 
+    def test_open_operations_are_read_to_the_end_or_not_at_all(self):
+        import io
+        import urllib.error
+        from unittest import mock
+
+        from osap_sdk.client import ContainedError, OSAPClient, OSAPError, OutcomeError, latest_status
+
+        op = {"profile": "osap.outcome.v1", "case_reference": "case_42", "business_operation_id": "op_01", "proposal_id": "prop_01", "actuation_id": "act_01", "attempt_ids": ["try_01"], "revision": 3, "evidence_version": 1,
+              "execution_outcome": "unknown", "hold_active": True, "risk_acceptance": "none", "capabilities": {"find": True, "refuses_repeat": False, "result": True, "state": False}, "poll_after_seconds": 60}
+        second, empty = {**op, "actuation_id": "act_02"}, {"profile": "osap.outcome.v1", "operations": []}
+        first_page, last_page = {**empty, "operations": [op], "next_cursor": "c1"}, {**empty, "operations": [second]}
+        settled = {**op, "revision": 4, "evidence_version": 2, "execution_outcome": "confirmed_applied", "hold_active": False}
+        expired = (410, {"message": "START_AGAIN please", "code": "CURSOR_EXPIRED"})
+        cli = OSAPClient(base_url="https://control-plane.example.com", tenant_id="t1", agent_key="orders-sre", oidc_bearer_token="own")
+        seen, answers = [], []
+
+        def answer(req, timeout=0):
+            seen.append((req.full_url.rsplit("/t1/", 1)[1], json.loads(req.data)))
+            code, body = answers.pop(0)
+            raw = io.BytesIO(json.dumps(body).encode())
+            if code >= 400:
+                raise urllib.error.HTTPError(req.full_url, code, "", {}, raw)
+            return raw
+
+        def ask(*given, call=lambda: cli.list_open_operations("case_42")):
+            answers[:] = [g if isinstance(g, tuple) else (200, g) for g in given]
+            seen.clear()
+            result = call()
+            self.assertEqual(answers, [])
+            return result
+
+        with mock.patch("urllib.request.urlopen", answer):
+            self.assertEqual(ask(empty), [])
+            self.assertEqual(ask(first_page, last_page), [op, second])
+            plain = {"case_reference": "case_42", "include_resolved": False, "limit": 25}
+            self.assertEqual(seen, [("operations/list", plain), ("operations/list", {**plain, "cursor": "c1"})])
+            self.assertEqual(ask(first_page, expired, first_page, last_page), [op, second])       # starts again
+            self.assertEqual([body.get("cursor") for _, body in seen], [None, "c1", None, "c1"])
+            for broken in ([{"operations": []}], [{}], [[]], [{**empty, "profile": "osap.outcome.v2"}], [{**empty, "operations": None}], [{**empty, "next_cursor": None}], [{**empty, "operations": [{**op, "hold_active": False}]}],
+                           [first_page, {"operations": []}], [first_page, first_page], [first_page, {**empty, "next_cursor": "c1"}], [{**empty, "operations": [second, op]}], [{**empty, "operations": [{**op, "case_reference": "case_43"}]}],
+                           [first_page, expired] * 3):
+                with self.assertRaises(OutcomeError, msg=str(broken)):
+                    ask(*broken)
+            for code, name in ((404, "OPERATION_NOT_FOUND"), (410, "CURSOR_EXPIRED"), (503, "OUTCOME_UNAVAILABLE"), (400, "A_CODE_FROM_LATER")):
+                with self.assertRaises(OSAPError) as refused:                                      # never an empty list
+                    ask((code, {"message": "SOME_OTHER_WORD", "code": name}))
+                self.assertEqual((refused.exception.status_code, refused.exception.code), (code, name))
+            with self.assertRaises(OSAPError):
+                ask(first_page, (503, {"code": "OUTCOME_UNAVAILABLE", "message": ""}))
+
+            read = lambda known=None: cli.operation_status("case_42", "act_01", known=known)  # noqa: E731
+            self.assertEqual(ask(settled, call=lambda: read(op)), settled)
+            self.assertEqual(ask(op, call=lambda: read(settled)), settled)                         # an older answer changes nothing
+            self.assertEqual(ask({**op, "from_later": 1}, call=read)["revision"], 3)               # an unknown field is no error
+            for wrong, known in (({**op, "evidence_version": 2}, op), (second, None), ({**op, "case_reference": "case_43"}, None), ({}, None)):
+                with self.assertRaises(OutcomeError):
+                    ask(wrong, call=lambda: read(known))
+            with self.assertRaises(OutcomeError):
+                latest_status(op, second)
+
+            said = {"profile": "osap.outcome.v1", "actuation_id": "act_01", "submission_id": "n1", "status": "accepted_for_review"}
+            send = lambda: cli.submit_evidence("case_42", "act_01", "ev_01", "n1")  # noqa: E731
+            self.assertEqual(ask(said, call=send), said)
+            self.assertEqual(seen, [("operations/evidence", {"case_reference": "case_42", "actuation_id": "act_01", "evidence_ref": "ev_01", "submission_id": "n1"})])
+            for wrong in ({}, {**said, "submission_id": "n2"}, {**said, "status": "confirmed_applied"}):
+                with self.assertRaises(OutcomeError):
+                    ask(wrong, call=send)
+            with self.assertRaises(ContainedError):
+                ask((403, {"code": "CONTAINED", "message": "Stopped."}))
+            self.assertTrue(cli.contained)
+
+
 if __name__ == "__main__":
     unittest.main()

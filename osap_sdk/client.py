@@ -69,6 +69,64 @@ def check_usage_records(records: List[Dict[str, Any]]) -> None:
             raise ValueError("A usage record needs tokens, work_seconds or investigations.")
 
 
+class OutcomeError(OSAPError):
+    """An answer about an operation is incomplete or contradicts itself. Make no conflicting change (OSAP v1.3)."""
+
+    def __init__(self, message: str):
+        super().__init__(200, "UNRELIABLE_OUTCOME", message)
+
+
+OUTCOME_PROFILE = "osap.outcome.v1"
+_OUTCOME_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/@#-]{0,127}")
+_UNSETTLED = ("unknown", "provider_pending", "partially_applied", "conflicting_evidence")
+_OUTCOMES = (*_UNSETTLED, "probable_match", "confirmed_applied", "confirmed_not_applied")
+
+
+def _whole(value: Any, least: int) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= least
+
+
+def check_operation_status(status: Any) -> None:
+    """Raise when a status is incomplete or contradicts itself, for example an open outcome without a hold (OSAP v1.3, section 3).
+
+    A field that this version does not know is no error. It never permits anything."""
+    def need(ok: bool, what: str) -> None:
+        if not ok:
+            raise OutcomeError(f"The operation status can't be relied on: {what}.")
+
+    need(isinstance(status, dict) and status.get("profile") == OUTCOME_PROFILE, f"it does not name the profile {OUTCOME_PROFILE}")
+    need(isinstance(status.get("case_reference"), str) and 1 <= len(status["case_reference"]) <= 128, "case_reference is missing or wrong")
+    for key in ("business_operation_id", "proposal_id", "actuation_id"):
+        need(isinstance(status.get(key), str) and _OUTCOME_ID.fullmatch(status[key]) is not None, f"{key} is missing or wrong")
+    attempts = status.get("attempt_ids")
+    need(isinstance(attempts, list) and all(isinstance(a, str) and _OUTCOME_ID.fullmatch(a) for a in attempts) and len(set(attempts)) == len(attempts), "attempt_ids is missing or wrong")
+    need(_whole(status.get("revision"), 1) and _whole(status.get("evidence_version"), 0), "revision or evidence_version is missing or wrong")
+    need("poll_after_seconds" not in status or _whole(status["poll_after_seconds"], 1), "poll_after_seconds is wrong")
+    outcome, hold, risk = status.get("execution_outcome"), status.get("hold_active"), status.get("risk_acceptance")
+    need(outcome in _OUTCOMES, "its execution_outcome is not known")
+    need(isinstance(hold, bool), "hold_active is missing or wrong")
+    need(hold is True or outcome not in _UNSETTLED, "the outcome is open and there is no hold")
+    closed = outcome == "probable_match" and hold is False
+    need(status.get("disposition") == "presumed_fulfilled" if closed else "disposition" not in status, "its disposition does not fit the outcome")
+    need(risk in ("none", "accepted", "consumed", "expired", "revoked") and (risk != "accepted" or outcome == "unknown"), "its risk_acceptance does not fit the outcome")
+    able = status.get("capabilities")
+    need(isinstance(able, dict) and all(isinstance(able.get(k), bool) for k in ("find", "refuses_repeat", "result", "state"))
+         and ("remembers_for_seconds" not in able or _whole(able["remembers_for_seconds"], 1)), "capabilities is missing or wrong")
+
+
+def latest_status(known: Optional[Dict[str, Any]], new: Dict[str, Any]) -> Dict[str, Any]:
+    """The newer of two statuses of one actuation. The same revision with other content is an error (OSAP v1.3, section 5)."""
+    check_operation_status(new)
+    if known is None:
+        return new
+    check_operation_status(known)
+    if known["actuation_id"] != new["actuation_id"]:
+        raise OutcomeError("These are statuses of two different actuations.")
+    if known["revision"] == new["revision"] and known != new:
+        raise OutcomeError(f"Revision {new['revision']} came twice with different content. Stop and tell a person.")
+    return new if new["revision"] > known["revision"] else known
+
+
 class OSAPClient:
     """Client for talking to any OSAP v1.0 Control Plane (e.g., CaseZero)."""
 
@@ -124,8 +182,12 @@ class OSAPClient:
                 raise LockConflictError(exc.code, "LOCK_CONFLICT", body_txt) from exc
             if "RAW_SHELL_FORBIDDEN" in body_txt:
                 raise RawShellForbiddenError(exc.code, "RAW_SHELL_FORBIDDEN", body_txt) from exc
+            try:
+                named = json.loads(body_txt).get("code")
+            except (ValueError, AttributeError):
+                named = None
             found = re.search(r"\b([A-Z][A-Z]+(?:_[A-Z]+)+)\b", body_txt)
-            raise OSAPError(exc.code, found.group(1) if found else "OSAP_ERROR", body_txt) from exc
+            raise OSAPError(exc.code, named if isinstance(named, str) and named else found.group(1) if found else "OSAP_ERROR", body_txt) from exc
 
     def acquire_lease(self, resource_key: str, proposed_action: str, case_reference: str = "", lease_seconds: int = 90) -> Dict[str, Any]:
         return self._request(
@@ -200,6 +262,54 @@ class OSAPClient:
         records = list(records)
         check_usage_records(records)
         return self._request("POST", f"/osap/v1/{self.tenant_id}/usage", {"records": records})
+
+    def list_open_operations(self, case_reference: str, *, include_resolved: bool = False, limit: int = 25) -> List[Dict[str, Any]]:
+        """Every change of a case whose outcome is still open, from all pages. (v1.3)
+
+        An empty list means that the control plane said so. Everything else raises, and then you make no conflicting change.
+        After a lost answer, ask with ``include_resolved=True``: the change may already be settled. Not finding it is no reason to ask again for the change."""
+        ask = {"case_reference": case_reference, "include_resolved": bool(include_resolved), "limit": max(1, min(100, int(limit)))}
+        for _ in range(3):                                      # an expired cursor means: start again
+            found: List[Dict[str, Any]] = []
+            cursor, used = None, set()
+            while True:
+                try:
+                    page = self._request("POST", f"/osap/v1/{self.tenant_id}/operations/list", {**ask, "cursor": cursor} if cursor else ask)
+                except OSAPError as exc:
+                    if exc.status_code == 410 and cursor:
+                        break
+                    raise
+                if not isinstance(page, dict) or page.get("profile") != OUTCOME_PROFILE or not isinstance(page.get("operations"), list):
+                    raise OutcomeError(f"The list of open operations does not name the profile {OUTCOME_PROFILE}. It does not say that nothing is open.")
+                for operation in page["operations"]:
+                    check_operation_status(operation)
+                    if operation["case_reference"] != case_reference or found and operation["actuation_id"] <= found[-1]["actuation_id"]:
+                        raise OutcomeError("The list of open operations shows another case, or is out of order.")
+                    found.append(operation)
+                if "next_cursor" not in page:
+                    return found
+                cursor = page["next_cursor"]
+                if not isinstance(cursor, str) or not cursor or cursor in used or len(used) >= 1000:
+                    raise OutcomeError("The list of open operations does not come to an end.")
+                used.add(cursor)
+        raise OutcomeError("The list of open operations changed again and again while it was read.")
+
+    def operation_status(self, case_reference: str, actuation_id: str, *, known: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """Did this change happen? Give the status that you already have as ``known``: an older answer never replaces it. (v1.3)"""
+        status = self._request("POST", f"/osap/v1/{self.tenant_id}/operations/status", {"case_reference": case_reference, "actuation_id": actuation_id})
+        check_operation_status(status)
+        if status["case_reference"] != case_reference or status["actuation_id"] != actuation_id:
+            raise OutcomeError("The answer is about another operation than the one asked for.")
+        return latest_status(known, status)
+
+    def submit_evidence(self, case_reference: str, actuation_id: str, evidence_ref: str, submission_id: str) -> Dict[str, Any]:
+        """Point to evidence with a reference that the control plane issued. It settles nothing. After an error, send the same submission_id again. (v1.3)"""
+        answer = self._request("POST", f"/osap/v1/{self.tenant_id}/operations/evidence",
+                               {"case_reference": case_reference, "actuation_id": actuation_id, "evidence_ref": evidence_ref, "submission_id": submission_id})
+        wanted = {"profile": OUTCOME_PROFILE, "actuation_id": actuation_id, "submission_id": submission_id, "status": "accepted_for_review"}
+        if not isinstance(answer, dict) or any(answer.get(k) != v for k, v in wanted.items()):
+            raise OutcomeError("The control plane did not confirm this evidence.")
+        return answer
 
     def submit_finding(
         self,
