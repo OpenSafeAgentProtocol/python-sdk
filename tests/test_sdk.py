@@ -126,6 +126,36 @@ class TestOsapSdk(unittest.TestCase):
             cli.permit_status("prm_1")
         self.assertTrue(cli.contained)
 
+    def test_usage_is_reported_as_numbers_and_a_wrong_record_never_leaves_the_agent(self):
+        import io
+        import urllib.error
+        from unittest import mock
+
+        from osap_sdk.client import OSAPClient, OSAPError
+
+        cli = OSAPClient(base_url="https://control-plane.example.com", tenant_id="t1", agent_key="orders-sre", oidc_bearer_token="own")
+        records = [{"id": "call-1", "model": "example-model", "tokens_in": 5200, "tokens_out": 900}, {"id": "job-1", "work_seconds": 640, "investigations": 1}]
+        seen = []
+
+        def answer(req, timeout=0):
+            seen.append((req.get_method(), req.full_url, req.get_header("Authorization"), json.loads(req.data)))
+            return io.BytesIO(b'{"accepted": 2, "already_known": 0}')
+
+        with mock.patch("urllib.request.urlopen", answer):
+            self.assertEqual(cli.report_usage(records), {"accepted": 2, "already_known": 0})
+            self.assertEqual(seen, [("POST", "https://control-plane.example.com/osap/v1/t1/usage", "Bearer own", {"records": records})])
+            for bad in ([], [{**records[1], "prompt": "hello"}], [{"work_seconds": 5}], [{"id": "a", "tokens_in": 5}], [{"id": "a", "tokens_in": 5, "work_seconds": 5}], [{"id": "a", "model": "m"}], records * 251):
+                with self.assertRaises(ValueError):
+                    cli.report_usage(bad)
+            self.assertEqual(len(seen), 1)
+
+        for status, code in ((403, "OWN_KEY_NEEDED"), (422, "INVALID_USAGE")):
+            body = json.dumps({"detail": f"{code}: words"}).encode()
+            with mock.patch("urllib.request.urlopen", side_effect=urllib.error.HTTPError("u", status, "", {}, io.BytesIO(body))), self.assertRaises(OSAPError) as refused:
+                cli.report_usage(records)
+            self.assertEqual((refused.exception.status_code, refused.exception.code), (status, code))
+        self.assertFalse(cli.contained)
+
     def test_client_target_only_finding(self):
         import threading
         from http.server import BaseHTTPRequestHandler, HTTPServer

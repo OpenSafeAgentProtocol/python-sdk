@@ -50,6 +50,25 @@ def may_change_now(status: Dict[str, Any], now: Optional[float] = None) -> bool:
     return status.get("may_change_now") is True and status.get("state") == "open" and until.tzinfo is not None and (time.time() if now is None else now) < until.timestamp()
 
 
+USAGE_FIELDS = frozenset({"id", "at", "model", "tokens_in", "tokens_out", "tokens_cached", "work_seconds", "investigations"})
+
+
+def check_usage_records(records: List[Dict[str, Any]]) -> None:
+    """Raise before anything is sent when a record has an unknown field, no ID, no use, or tokens without a model (OSAP v1.2, section 3)."""
+    if not 1 <= len(records) <= 500:
+        raise ValueError("One usage report holds 1 to 500 records.")
+    for record in records:
+        unknown = sorted(str(k) for k in set(record) - USAGE_FIELDS)
+        if unknown:
+            raise ValueError(f"Unknown field in a usage record: {', '.join(unknown)}. Send numbers only, never a prompt or an answer.")
+        if not record.get("id"):
+            raise ValueError("Every usage record needs an 'id' of your own. Keep it when you send the record again.")
+        if any(k in record for k in ("tokens_in", "tokens_out", "tokens_cached")) and not record.get("model"):
+            raise ValueError("A usage record with tokens needs a 'model'.")
+        if not any(k in record for k in ("tokens_in", "tokens_out", "work_seconds", "investigations")):
+            raise ValueError("A usage record needs tokens, work_seconds or investigations.")
+
+
 class OSAPClient:
     """Client for talking to any OSAP v1.0 Control Plane (e.g., CaseZero)."""
 
@@ -175,6 +194,12 @@ class OSAPClient:
     def report_done(self, permit_id: str, note: str = "") -> Dict[str, Any]:
         """End the permit. The access closes at once. Call it also when the change was not made. (v1.1)"""
         return self._request("POST", f"/osap/v1/{self.tenant_id}/permits/{urllib.parse.quote(permit_id, safe='')}/done", {"note": note})
+
+    def report_usage(self, records: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """Say how much this agent used, as numbers. After an error, send the same records with the same IDs again: each ID counts once. (v1.2)"""
+        records = list(records)
+        check_usage_records(records)
+        return self._request("POST", f"/osap/v1/{self.tenant_id}/usage", {"records": records})
 
     def submit_finding(
         self,
