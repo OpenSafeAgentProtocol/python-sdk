@@ -1,4 +1,4 @@
-"""Zero-dependency Python SDK for the Open Support Agent Protocol (OSAP v1.0)."""
+"""Zero-dependency Python SDK for the Open Safe Agent Protocol (OSAP v1.0)."""
 from __future__ import annotations
 
 import hashlib

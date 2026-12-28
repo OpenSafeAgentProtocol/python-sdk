@@ -1,4 +1,4 @@
-# Support Agent Protocol — Python SDK & Sidecar (`osap-sdk`)
+# Open Safe Agent Protocol — Python SDK & Sidecar (`osap-sdk`)
 
 Zero-dependency Apache-2.0 Python SDK and drop-in sidecar shim for making any Support or SRE AI agent **OSAP v1.3 Level 2 compliant** in minutes.
 
@@ -56,7 +56,7 @@ client.report_usage([
 ])   # {"accepted": 2, "already_known": 0}
 ```
 
-Give each record an ID of your own. After an error or a timeout, send the same records again: each ID counts once. If your agent runs in the customer's cloud, OpenTelemetry is the better way, because the customer can check those numbers. See [OSAP v1.2](https://github.com/supportagentprotocol/specification/blob/main/spec/OSAP-v1.2.md).
+Give each record an ID of your own. After an error or a timeout, send the same records again: each ID counts once. If your agent runs in the customer's cloud, OpenTelemetry is the better way, because the customer can check those numbers. See [OSAP v1.2](https://github.com/OpenSafeAgentProtocol/specification/blob/main/spec/OSAP-v1.2.md).
 
 ## Did My Change Happen? (v1.3)
 
@@ -77,7 +77,7 @@ client.submit_evidence("case_42", "act_01", evidence_ref="ev_01", submission_id=
 - **No answer permits a retry.** While the outcome is open, wait and read again. This SDK has no function that says you may send a change again.
 - An older status never replaces a newer one. The same revision with other content raises an error.
 
-No control plane has implemented this part yet, and interoperability is not tested. See [OSAP v1.3](https://github.com/supportagentprotocol/specification/blob/main/spec/OSAP-v1.3.md).
+No control plane has implemented this part yet, and interoperability is not tested. See [OSAP v1.3](https://github.com/OpenSafeAgentProtocol/specification/blob/main/spec/OSAP-v1.3.md).
 
 ## Run the Drop-In Sidecar
 
