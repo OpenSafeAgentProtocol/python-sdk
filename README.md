@@ -1,6 +1,6 @@
 # Support Agent Protocol — Python SDK & Sidecar (`osap-sdk`)
 
-Zero-dependency Apache-2.0 Python SDK and drop-in sidecar shim for making any Support or SRE AI agent **OSAP v1.2 Level 2 compliant** in minutes.
+Zero-dependency Apache-2.0 Python SDK and drop-in sidecar shim for making any Support or SRE AI agent **OSAP v1.3 Level 2 compliant** in minutes.
 
 ## Two Ways to Comply
 
@@ -30,7 +30,7 @@ Zero-dependency Apache-2.0 Python SDK and drop-in sidecar shim for making any Su
    )
    ```
 
-   `OSAPClient` supports the agent-side wire operations `acquire_lease`, `release_lease`, `submit_finding`, `propose_action`, `permit_status`, `wait_for_permit`, `report_done`, `report_usage`, `handoff_capsule`, and `get_trust_receipt`.
+   `OSAPClient` supports the agent-side wire operations `acquire_lease`, `release_lease`, `submit_finding`, `propose_action`, `permit_status`, `wait_for_permit`, `report_done`, `report_usage`, `list_open_operations`, `operation_status`, `submit_evidence`, `handoff_capsule`, and `get_trust_receipt`.
 
 ## Make One Approved Change Yourself (v1.1)
 
@@ -57,6 +57,27 @@ client.report_usage([
 ```
 
 Give each record an ID of your own. After an error or a timeout, send the same records again: each ID counts once. If your agent runs in the customer's cloud, OpenTelemetry is the better way, because the customer can check those numbers. See [OSAP v1.2](https://github.com/supportagentprotocol/specification/blob/main/spec/OSAP-v1.2.md).
+
+## Did My Change Happen? (v1.3)
+
+Optional. You asked for a change and lost the answer, or you take a case over from another agent. Read what is known before you change anything:
+
+```python
+for change in client.list_open_operations("case_42"):          # after a lost answer: include_resolved=True
+    print(change["actuation_id"], change["execution_outcome"])  # act_01 unknown
+
+status = client.operation_status("case_42", "act_01")
+status = client.operation_status("case_42", "act_01", known=status)   # later: never goes back to an older answer
+
+# Point to evidence, with a reference that the control plane gave you. It settles nothing.
+client.submit_evidence("case_42", "act_01", evidence_ref="ev_01", submission_id="my-note-1")
+```
+
+- **An error never means that nothing is open.** The list follows every page. It raises an error when a page fails or does not name the profile `osap.outcome.v1`. Then make no conflicting change.
+- **No answer permits a retry.** While the outcome is open, wait and read again. This SDK has no function that says you may send a change again.
+- An older status never replaces a newer one. The same revision with other content raises an error.
+
+No control plane has implemented this part yet, and interoperability is not tested. See [OSAP v1.3](https://github.com/supportagentprotocol/specification/blob/main/spec/OSAP-v1.3.md).
 
 ## Run the Drop-In Sidecar
 

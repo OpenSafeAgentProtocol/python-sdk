@@ -31,6 +31,8 @@ Once connected over **Streamable HTTP MCP**, the control plane exposes the canon
 - `osap_propose_action` (`osap.action.propose`) — propose ONE bounded capability (e.g., `apps.restart_revision`, `aks.scale_deployment`) with `target_resource`, bounded `arguments`, `rationale`, and `rollback_plan`.
 - `osap_permit_status` and `osap_report_done` (v1.1, optional) — for a change that the agent makes itself with a permit. It changes nothing before `may_change_now` is `true`, makes only the approved change, and then reports that it is done.
 - `osap_report_usage` (v1.2, optional) — say how much the agent used, as numbers. One record for each model call or piece of work, each with its own ID. Never prompts or answers.
+- `osap_list_open_operations` and `osap_get_operation_status` (v1.3, optional) — read whether a change happened, after a lost answer or when the agent takes over a case. While the outcome is open, the agent waits. An error or a missing tool does not mean that nothing is open, and no answer permits a retry.
+- `osap_submit_execution_evidence` (v1.3, optional) — point to evidence with a reference that the control plane issued. It settles nothing.
 - `osap_acquire_lease` (`osap.lease.acquire`) — request a serialized single-writer lease with monotonic `fence_version`.
 - `osap_handoff_capsule` (`osap.capsule.handoff`) — yield a mid-incident Continuity Capsule if halted or stalled.
 
