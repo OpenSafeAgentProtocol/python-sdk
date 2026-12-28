@@ -2,6 +2,14 @@
 
 Zero-dependency Apache-2.0 Python SDK and drop-in sidecar shim for making any Support or SRE AI agent **OSAP v1.3 Level 2 compliant** in minutes.
 
+## Install
+
+```sh
+pip install osap-sdk
+```
+
+Needs Python 3.9 or newer. The package: [`osap-sdk`](https://pypi.org/project/osap-sdk/) at PyPI. You don't need it for the MCP way below.
+
 ## Two Ways to Comply
 
 1. **Zero-Code via MCP (5 minutes):** See [`examples/mcp-zero-code-integration.md`](examples/mcp-zero-code-integration.md) — works immediately for Traversal, Microsoft Foundry, AWS Bedrock, LangGraph, CrewAI, and Copilot Studio.
